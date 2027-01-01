@@ -46,8 +46,8 @@ function buildEarthTexture() {
   c.width = TEX_W; c.height = TEX_H;
   const x = c.getContext('2d');
   const g = x.createLinearGradient(0, 0, 0, TEX_H);
-  g.addColorStop(0, '#061726'); g.addColorStop(0.35, '#0a2740');
-  g.addColorStop(0.5, '#0c2f4c'); g.addColorStop(0.65, '#0a2740'); g.addColorStop(1, '#061726');
+  g.addColorStop(0, '#04121f'); g.addColorStop(0.35, '#07203a');
+  g.addColorStop(0.5, '#082741'); g.addColorStop(0.65, '#07203a'); g.addColorStop(1, '#04121f');
   x.fillStyle = g; x.fillRect(0, 0, TEX_W, TEX_H);
   const px = (lon) => (lon + 180) / 360 * TEX_W;
   const py = (lat) => (90 - lat) / 180 * TEX_H;
@@ -70,8 +70,8 @@ function buildEarthTexture() {
   }
   // land
   const lg = x.createLinearGradient(0, 0, 0, TEX_H);
-  lg.addColorStop(0, '#2b5d78'); lg.addColorStop(0.28, '#2f6a86');
-  lg.addColorStop(0.5, '#357a93'); lg.addColorStop(0.72, '#2f6a86'); lg.addColorStop(1, '#2b5d78');
+  lg.addColorStop(0, '#33708c'); lg.addColorStop(0.28, '#3a7d99');
+  lg.addColorStop(0.5, '#428ca6'); lg.addColorStop(0.72, '#3a7d99'); lg.addColorStop(1, '#33708c');
   x.fillStyle = lg;
   x.fill(path, 'evenodd');
   // soft coast glow
@@ -755,8 +755,8 @@ async function fetchTsunami() {
    Heat + rain grid (Open-Meteo)
    ============================================================ */
 const HEAT_LATS = [], HEAT_LONS = [];
-for (let la = -75; la <= 75; la += 15) HEAT_LATS.push(la);
-for (let lo = -180; lo < 180; lo += 15) HEAT_LONS.push(lo);
+for (let la = -72; la <= 72; la += 18) HEAT_LATS.push(la);
+for (let lo = -180; lo < 180; lo += 18) HEAT_LONS.push(lo);
 
 async function fetchHeat() {
   const cached = load('heat-v1', 90 * 60000);
@@ -789,9 +789,13 @@ async function fetchHeat() {
     }
     state.heat = cells;
     state.heatAt = Date.now();
+    state.heatErr = null;
     store('heat-v1', cells);
     return true;
-  } catch (e) { return false; }
+  } catch (e) {
+    state.heatErr = String((e && e.message) || e);
+    return false;
+  }
 }
 
 function paintHeat() {
@@ -805,11 +809,11 @@ function paintHeat() {
   const nLat = HEAT_LATS.length, nLon = HEAT_LONS.length;
   for (let y = 0; y < H; y++) {
     const lat = 90 - (y + 0.5) / H * 180;
-    const fy = clamp((75 - lat) / 15, 0, nLat - 1.0001);
+    const fy = clamp((72 - lat) / 18, 0, nLat - 1.0001);
     const y0 = Math.floor(fy), y1 = Math.min(nLat - 1, y0 + 1), ty = fy - y0;
     for (let x = 0; x < W; x++) {
       const lon = -180 + (x + 0.5) / W * 360;
-      const fx = ((lon + 180) / 15) % nLon;
+      const fx = ((lon + 180) / 18) % nLon;
       const x0 = Math.floor(fx), x1 = (x0 + 1) % nLon, tx = fx - x0;
       const a = cells[y0][x0].t, b = cells[y0][x1].t, cc = cells[y1][x0].t, dd = cells[y1][x1].t;
       if (a === null || b === null || cc === null || dd === null) continue;
@@ -840,11 +844,11 @@ function paintRain() {
   const nLat = HEAT_LATS.length, nLon = HEAT_LONS.length;
   for (let y = 0; y < H; y++) {
     const lat = 90 - (y + 0.5) / H * 180;
-    const fy = clamp((75 - lat) / 15, 0, nLat - 1.0001);
+    const fy = clamp((72 - lat) / 18, 0, nLat - 1.0001);
     const y0 = Math.floor(fy), y1 = Math.min(nLat - 1, y0 + 1), ty = fy - y0;
     for (let x = 0; x < W; x++) {
       const lon = -180 + (x + 0.5) / W * 360;
-      const fx = ((lon + 180) / 15) % nLon;
+      const fx = ((lon + 180) / 18) % nLon;
       const x0 = Math.floor(fx), x1 = (x0 + 1) % nLon, tx = fx - x0;
       const v = (cells[y0][x0].p * (1 - tx) + cells[y0][x1].p * tx) * (1 - ty) +
                 (cells[y1][x0].p * (1 - tx) + cells[y1][x1].p * tx) * ty;
@@ -906,7 +910,10 @@ async function fetchKp() {
     state.kpHistory = rows.slice(-8);
     state.kp = rows.length ? rows[rows.length - 1] : null;
     return true;
-  } catch (e) { return false; }
+  } catch (e) {
+    setTimeout(() => { if (!state.kp) fetchKp(); }, 15000);
+    return false;
+  }
 }
 
 /* ============================================================
@@ -1499,7 +1506,7 @@ function updateLabels() {
       const v = latLonToVec3(c.lat, c.lon, 1.002);
       const wp = v.clone().applyQuaternion(world.quaternion);
       const dot = wp.clone().normalize().dot(camDir);
-      if (dot < 0.28) continue;
+      if (dot < 0.35) continue;
       cands.push({ text: c.he, v, dot, kind: 0 });
     }
   }
@@ -1508,20 +1515,31 @@ function updateLabels() {
       const v = latLonToVec3(lat, lon, 1.002);
       const wp = v.clone().applyQuaternion(world.quaternion);
       const dot = wp.clone().normalize().dot(camDir);
-      if (dot < 0.35) continue;
+      if (dot < 0.4) continue;
       cands.push({ text: name, v, dot, kind: 1 });
     }
   }
   cands.sort((a, b) => b.dot - a.dot);
-  const take = cands.slice(0, labelPool.length);
-  labelPool.forEach((el, i) => {
-    const c = take[i];
-    if (!c) { el.style.opacity = 0; return; }
+  const placed = [];
+  for (const c of cands) {
+    if (placed.length >= labelPool.length) break;
     const wp = c.v.clone().applyQuaternion(world.quaternion).project(camera);
     const x = (wp.x * 0.5 + 0.5) * W, y = (-wp.y * 0.5 + 0.5) * H;
-    el.style.transform = `translate(-50%,-50%) translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
+    if (x < -40 || x > W + 40 || y < -20 || y > H + 20) continue;
+    const minD = c.kind === 1 ? 34 : 26;
+    let clash = false;
+    for (const p of placed) {
+      if (Math.abs(p.x - x) < minD && Math.abs(p.y - y) < 15) { clash = true; break; }
+    }
+    if (clash) continue;
+    placed.push({ x, y, text: c.text, kind: c.kind });
+  }
+  labelPool.forEach((el, i) => {
+    const c = placed[i];
+    if (!c) { el.style.opacity = 0; return; }
+    el.style.transform = `translate(-50%,-50%) translate(${c.x.toFixed(1)}px,${c.y.toFixed(1)}px)`;
     el.textContent = c.text;
-    el.style.opacity = c.kind === 1 ? 0.95 : 0.78;
+    el.style.opacity = c.kind === 1 ? 0.95 : 0.8;
     el.style.fontSize = c.kind === 1 ? '11px' : '10.5px';
     el.style.color = c.kind === 1 ? '#ffe9a8' : '#dcebfb';
   });
@@ -1717,6 +1735,7 @@ window.addEventListener('resize', () => {
 async function boot() {
   state.natEvents = [];
   window.__le = state;
+  window.__leDbg = { fetchHeat, paintHeat, paintRain, fetchAurora, fetchKp, fetchTsunami, refreshNatural, fetchSats };
   applyOrientation();
   buildChips();
   fillPlaces();
