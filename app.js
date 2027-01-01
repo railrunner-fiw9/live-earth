@@ -906,7 +906,10 @@ async function fetchAurora() {
 async function fetchKp() {
   try {
     const arr = await getJSON('https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json');
-    const rows = arr.slice(1).map(r => ({ t: Date.parse(r[0] + 'Z'), kp: parseFloat(r[1]) })).filter(r => isFinite(r.t));
+    const rows = arr.map(r => Array.isArray(r)
+      ? { t: Date.parse(r[0] + 'Z'), kp: parseFloat(r[1]) }
+      : { t: Date.parse(r.time_tag + 'Z'), kp: parseFloat(r.Kp) }
+    ).filter(r => isFinite(r.t) && isFinite(r.kp));
     state.kpHistory = rows.slice(-8);
     state.kp = rows.length ? rows[rows.length - 1] : null;
     return true;
