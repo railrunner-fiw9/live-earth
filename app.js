@@ -55,7 +55,7 @@ const globeMat = new THREE.ShaderMaterial({
       vec3 lit  = vec3(0.045, 0.105, 0.180);
       vec3 col = mix(deep, lit, pow(d, 0.85));
       float rim = pow(1.0 - max(dot(vN, vV), 0.0), 3.0);
-      col += vec3(0.10, 0.36, 0.72) * rim * 0.75;
+      col += vec3(0.10, 0.36, 0.72) * rim * 0.5;
       gl_FragColor = vec4(col, 1.0);
     }`
 });
@@ -76,8 +76,8 @@ const atmoMat = new THREE.ShaderMaterial({
   fragmentShader: `
     varying vec3 vN; varying vec3 vP;
     void main(){
-      float i = pow(0.56 - dot(vN, normalize(-vP)), 4.4);
-      i = clamp(i, 0.0, 1.0) * 0.85;
+      float i = pow(0.52 - dot(vN, normalize(-vP)), 5.0);
+      i = clamp(i, 0.0, 1.0) * 0.7;
       gl_FragColor = vec4(0.22, 0.58, 1.0, 1.0) * i;
     }`,
   side: THREE.BackSide,
@@ -85,7 +85,7 @@ const atmoMat = new THREE.ShaderMaterial({
   transparent: true,
   depthWrite: false
 });
-const atmo = new THREE.Mesh(new THREE.SphereGeometry(1.13, 64, 64), atmoMat);
+const atmo = new THREE.Mesh(new THREE.SphereGeometry(1.085, 64, 64), atmoMat);
 scene.add(atmo);
 
 /* ---------------- star field ---------------- */
@@ -155,8 +155,8 @@ const ringTex = canvasTex(128, (ctx, s) => {
 /* ---------------- land dots ---------------- */
 const landGeo = new THREE.BufferGeometry();
 const landMat = new THREE.PointsMaterial({
-  size: 0.0105, map: dotTex, color: 0x63b8ff, transparent: true,
-  opacity: 0.92, depthWrite: false, sizeAttenuation: true, alphaTest: 0.02
+  size: 0.0115, map: dotTex, color: 0x6cc0ff, transparent: true,
+  opacity: 0.95, depthWrite: false, sizeAttenuation: true, alphaTest: 0.02
 });
 const landPoints = new THREE.Points(landGeo, landMat);
 landPoints.renderOrder = 1;
@@ -176,7 +176,10 @@ async function loadLand() {
     const lat = dv.getUint16(i * 4, true) / 100 - 90;
     const lon = dv.getUint16(i * 4 + 2, true) / 100 - 180;
     latLonToVec3(lat, lon, 1.0015, v);
-    pos[i * 3] = v.x; pos[i * 3 + 1] = v.y; pos[i * 3 + 2] = v.z;
+    const j = 0.0055;
+    pos[i * 3] = v.x + (Math.random() - 0.5) * j;
+    pos[i * 3 + 1] = v.y + (Math.random() - 0.5) * j;
+    pos[i * 3 + 2] = v.z + (Math.random() - 0.5) * j;
   }
   landGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   landGeo.computeBoundingSphere();
