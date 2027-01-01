@@ -76,16 +76,16 @@ const atmoMat = new THREE.ShaderMaterial({
   fragmentShader: `
     varying vec3 vN; varying vec3 vP;
     void main(){
-      float i = pow(0.62 - dot(vN, normalize(-vP)), 3.2);
-      i = clamp(i, 0.0, 1.0);
-      gl_FragColor = vec4(0.26, 0.62, 1.0, 1.0) * i;
+      float i = pow(0.56 - dot(vN, normalize(-vP)), 4.4);
+      i = clamp(i, 0.0, 1.0) * 0.85;
+      gl_FragColor = vec4(0.22, 0.58, 1.0, 1.0) * i;
     }`,
   side: THREE.BackSide,
   blending: THREE.AdditiveBlending,
   transparent: true,
   depthWrite: false
 });
-const atmo = new THREE.Mesh(new THREE.SphereGeometry(1.19, 64, 64), atmoMat);
+const atmo = new THREE.Mesh(new THREE.SphereGeometry(1.13, 64, 64), atmoMat);
 scene.add(atmo);
 
 /* ---------------- star field ---------------- */
@@ -325,8 +325,8 @@ function magColor(mag) {
 /* ============================================================
    Data layer
    ============================================================ */
-const PLANE_TTL = 300000;        // 5 min
-const REGION_TTL = 120000;       // don't refetch a region sooner than 2 min
+const PLANE_TTL = 480000;        // 8 min
+const REGION_TTL = 240000;       // don't refetch a region sooner than 4 min
 const planes = new Map();        // hex -> plane
 let quakes = [];
 let pickList = [];               // {kind, data, pos(Vector3 local)}
@@ -366,11 +366,21 @@ const regionFetched = new Map();
 
 async function fetchRegion(region, { quiet = true } = {}) {
   if (regionFetched.has(region.key) && Date.now() - regionFetched.get(region.key) < REGION_TTL) return 0;
-  const url = `https://api.adsb.lol/v2/point/${region.lat}/${region.lon}/250`;
+  if (planeBlockedUntil > Date.now()) return 0;
+  if (Date.now() - lastPlaneRequestAt < 11000) return 0;   // free tier: 1 request / 10s
+  lastPlaneRequestAt = Date.now();
+  const url = `https://avioadsb.org/v1/point/${region.lat}/${region.lon}/100`;
   regionFetched.set(region.key, Date.now());
   setPlaneLoading(true);
   try {
     const res = await fetch(url, { cache: 'no-store' });
+    const rem = res.headers.get('x-ratelimit-remaining');
+    if (rem !== null && rem !== undefined) planeRemaining = parseInt(rem, 10);
+    if (res.status === 429) {
+      planeBlockedUntil = Date.now() + 900000;
+      if (!quiet) toast('מכסת בקשות המטוסים נוצלה בינתיים');
+      return 0;
+    }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const json = await res.json();
     const now = Date.now();
@@ -415,6 +425,10 @@ function nextRegions(center, n) {
     .map(x => x.r);
 }
 
+let lastPlaneUpdate = 0;
+let lastPlaneRequestAt = 0;
+let planeBlockedUntil = 0;
+let planeRemaining = -1;
 const USGS_URL = 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson';
 let lastQuakeUpdate = 0;
 
@@ -725,12 +739,12 @@ function maybeFetchForView() {
   clearTimeout(viewFetchTimer);
   viewFetchTimer = setTimeout(async () => {
     const center = { lat: centerLat, lon: centerLon };
-    if (haversine(center, lastFetchCenter) < 900) return;
+    if (haversine(center, lastFetchCenter) < 1200) return;
     const near = nextRegions(center, 2);
     if (!near.length) return;
     lastFetchCenter = center;
     await Promise.all(near.map(r => fetchRegion(r)));
-  }, 1100);
+  }, 2200);
 }
 
 /* ============================================================
@@ -786,17 +800,16 @@ async function boot() {
   applyOrientation();
   try { await loadLand(); } catch (e) { console.warn('land data failed', e); }
   requestAnimationFrame(frame);
-  await Promise.all([
-    fetchQuakes(),
-    ...nextRegions({ lat: HOME.lat, lon: HOME.lon }, 3).map(r => fetchRegion(r))
-  ]);
+  const first = nextRegions({ lat: HOME.lat, lon: HOME.lon }, 2);
+  await Promise.all([fetchQuakes(), fetchRegion(first[0])]);
+  setTimeout(() => { if (first[1]) fetchRegion(first[1]); }, 12000);
   setTimeout(() => $('loader').classList.add('hide'), 250);
   toast('גרור לסיבוב · הקש על נקודה לפרטים');
 
   setInterval(() => {
     const near = nextRegions({ lat: centerLat, lon: centerLon }, 1);
     if (near.length) fetchRegion(near[0]);
-  }, 30000);
+  }, 60000);
 
   setInterval(() => { fetchQuakes(); }, 300000);
 
