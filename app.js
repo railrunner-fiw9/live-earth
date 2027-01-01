@@ -656,6 +656,7 @@ async function fetchEonet() {
       const cat = (ev.categories && ev.categories[0] && ev.categories[0].id) || '';
       const kind = EONET_KIND[cat];
       if (!kind) continue;
+      if (/prescribed/i.test(ev.title || '')) continue;   // controlled burns are not news
       const geos = (ev.geometry || []).filter(g => g && g.coordinates);
       if (!geos.length) continue;
       const last = geos[geos.length - 1];
