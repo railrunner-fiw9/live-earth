@@ -380,8 +380,15 @@ async function fetchRegion(region, { quiet = true } = {}) {
     const rem = res.headers.get('x-ratelimit-remaining');
     if (rem !== null && rem !== undefined) planeRemaining = parseInt(rem, 10);
     if (res.status === 429) {
-      planeBlockedUntil = Date.now() + 900000;
-      if (!quiet) toast('מכסת בקשות המטוסים נוצלה בינתיים');
+      regionFetched.delete(region.key);
+      if (planeRemaining === 0) {
+        planeBlockedUntil = Date.now() + 3600000;
+        toast('מכסת בקשות המטוסים היומית נוצלה — רעידות האדמה ממשיכות לעבוד');
+      } else {
+        const n = (regionRetries.get(region.key) || 0) + 1;
+        regionRetries.set(region.key, n);
+        if (n <= 3) setTimeout(() => fetchRegion(region, { quiet }), 12500);
+      }
       return 0;
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -432,6 +439,7 @@ let lastPlaneUpdate = 0;
 let lastPlaneRequestAt = 0;
 let planeBlockedUntil = 0;
 let planeRemaining = -1;
+const regionRetries = new Map();
 const USGS_URL = 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson';
 let lastQuakeUpdate = 0;
 
