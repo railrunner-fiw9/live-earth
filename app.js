@@ -887,13 +887,13 @@ async function fetchAurora() {
   const d = img.data;
   for (const row of data.coordinates || []) {
     const lon = row[0], lat = row[1], v = row[2];
-    if (v < 4) continue;
+    if (v < 2) continue;
     const x = Math.round(((lon + 180) % 360 + 360) % 360) % W;
     const y = clamp(Math.round(90 - lat), 0, H - 1);
-    const a = Math.min(1, v / 60);
+    const a = Math.min(1, v / 40);
     const k = (y * W + x) * 4;
     d[k] = 40 + 60 * (1 - a); d[k + 1] = 235; d[k + 2] = 140 + 60 * a;
-    d[k + 3] = Math.max(d[k + 3], 40 + a * 215);
+    d[k + 3] = Math.max(d[k + 3], 60 + a * 195);
   }
   ctx.putImageData(img, 0, 0);
   const octx = auroraOverlay.ctx;
@@ -1451,6 +1451,7 @@ async function toggleLayer(id) {
   if (id === 'aurora' && state.layers.aurora) {
     toast('טוען תחזית זוהר הקוטב…');
     await fetchAurora();
+    toast(state.kp ? ('זוהר הקוטב · Kp ' + state.kp.kp.toFixed(1) + ' — חזק יותר ככל שה-Kp גבוה') : 'זוהר הקוטב נטען');
   }
   if (id === 'sats' && state.layers.sats && !state.sats.length) await fetchSats();
   applyLayerVisibility();
