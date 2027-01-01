@@ -69,17 +69,20 @@ function buildEarthTexture() {
     }
   }
   // land
-  x.fillStyle = '#1b4a63';
+  const lg = x.createLinearGradient(0, 0, 0, TEX_H);
+  lg.addColorStop(0, '#2b5d78'); lg.addColorStop(0.28, '#2f6a86');
+  lg.addColorStop(0.5, '#357a93'); lg.addColorStop(0.72, '#2f6a86'); lg.addColorStop(1, '#2b5d78');
+  x.fillStyle = lg;
   x.fill(path, 'evenodd');
   // soft coast glow
   x.save();
   x.lineJoin = 'round'; x.lineCap = 'round';
-  x.shadowColor = 'rgba(80,200,255,.55)'; x.shadowBlur = 7;
-  x.strokeStyle = 'rgba(120,225,255,.75)'; x.lineWidth = 2.2;
+  x.shadowColor = 'rgba(90,210,255,.6)'; x.shadowBlur = 8;
+  x.strokeStyle = 'rgba(150,235,255,.85)'; x.lineWidth = 1.8;
   x.stroke(path);
   x.restore();
-  // country borders
-  x.strokeStyle = 'rgba(150,215,255,.30)'; x.lineWidth = 1.0;
+  // country borders (dark, like a political map)
+  x.strokeStyle = 'rgba(6,26,40,.55)'; x.lineWidth = 1.1;
   x.stroke(path);
 
   // graticule
@@ -590,6 +593,7 @@ async function fetchRegion(region, { quiet = true } = {}) {
     return added;
   } catch (e) {
     regionFetched.delete(region.key);
+    state.planeErr = String(e && e.message || e);
     if (!quiet) toast('לא הצלחתי לטעון מטוסים כרגע');
     return 0;
   }
@@ -1009,7 +1013,7 @@ function rebuildEvents() {
     latLonToVec3(e.lat, e.lon, 1.015, v);
     L.pos[i * 3] = v.x; L.pos[i * 3 + 1] = v.y; L.pos[i * 3 + 2] = v.z;
     const big = e.alert === 'Red' ? 1.35 : e.alert === 'Orange' ? 1.1 : 1;
-    L.size[i] = 17 * big + (e.kind === 'fire' ? 2 : 0);
+    L.size[i] = 20 * big + (e.kind === 'fire' ? 2 : 0);
     L.phase[i] = Math.random() * 6.28;
     const c = new THREE.Color(KIND[e.kind].color);
     L.col[i * 3] = c.r; L.col[i * 3 + 1] = c.g; L.col[i * 3 + 2] = c.b;
@@ -1481,7 +1485,7 @@ document.body.appendChild(labelsEl);
 const labelPool = [];
 for (let i = 0; i < 64; i++) {
   const d = document.createElement('div');
-  d.style.cssText = 'position:absolute;font-size:10px;color:#c3daf5;text-shadow:0 1px 5px #000,0 0 3px #000;white-space:nowrap;transform:translate(-50%,-50%);opacity:0;letter-spacing:.2px';
+  d.style.cssText = 'position:absolute;left:0;top:0;font-size:11px;color:#e6f0fb;text-shadow:0 1px 4px #000,0 0 2px #000,0 0 6px rgba(0,0,0,.8);white-space:nowrap;transform:translate(-50%,-50%);opacity:0;letter-spacing:.2px;font-weight:600';
   labelsEl.appendChild(d);
   labelPool.push(d);
 }
@@ -1517,8 +1521,9 @@ function updateLabels() {
     const x = (wp.x * 0.5 + 0.5) * W, y = (-wp.y * 0.5 + 0.5) * H;
     el.style.transform = `translate(-50%,-50%) translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
     el.textContent = c.text;
-    el.style.opacity = c.kind === 1 ? 0.92 : 0.62;
-    el.style.fontSize = c.kind === 1 ? '10.5px' : '10px';
+    el.style.opacity = c.kind === 1 ? 0.95 : 0.78;
+    el.style.fontSize = c.kind === 1 ? '11px' : '10.5px';
+    el.style.color = c.kind === 1 ? '#ffe9a8' : '#dcebfb';
   });
 }
 
@@ -1711,6 +1716,7 @@ window.addEventListener('resize', () => {
    ============================================================ */
 async function boot() {
   state.natEvents = [];
+  window.__le = state;
   applyOrientation();
   buildChips();
   fillPlaces();
