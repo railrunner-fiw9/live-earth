@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#04070f">
+<meta name="description" content="גלובוס תלת-ממדי חי: מטוסים באוויר עכשיו ורעידות אדמה מהיום">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌍</text></svg>">
+<title>כדור ארץ חי</title>
+<style>
+  :root{
+    --bg:#04070f;
+    --panel:rgba(12,20,34,.72);
+    --stroke:rgba(120,180,255,.18);
+    --text:#e8f1ff;
+    --dim:#8fa6c4;
+    --accent:#4fc3ff;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;margin:0}
+  body{
+    background:var(--bg);
+    color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI",Rubik,"Noto Sans Hebrew",Arial,sans-serif;
+    overflow:hidden;
+    touch-action:none;
+    user-select:none;
+    -webkit-user-select:none;
+  }
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+
+  /* ---------- header ---------- */
+  header{
+    position:fixed;top:0;right:0;left:0;
+    padding:calc(10px + env(safe-area-inset-top)) 14px 10px;
+    display:flex;align-items:flex-start;justify-content:space-between;gap:10px;
+    pointer-events:none;z-index:5;
+  }
+  .brand{display:flex;flex-direction:column;gap:2px}
+  .brand h1{
+    font-size:19px;line-height:1.15;margin:0;font-weight:700;letter-spacing:-.2px;
+    text-shadow:0 2px 18px rgba(0,0,0,.85);
+  }
+  .brand p{margin:0;font-size:11.5px;color:var(--dim);text-shadow:0 1px 10px #000}
+  .stat{
+    display:flex;flex-direction:column;align-items:flex-end;gap:4px;text-align:left;
+    font-variant-numeric:tabular-nums;
+  }
+  .pill{
+    background:var(--panel);border:1px solid var(--stroke);border-radius:999px;
+    padding:5px 10px;font-size:11.5px;display:flex;align-items:center;gap:6px;
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+    box-shadow:0 6px 24px rgba(0,0,0,.35);
+  }
+  .pill b{font-weight:700;font-size:12.5px}
+  .dot{width:7px;height:7px;border-radius:50%;flex:none}
+  .dot.plane{background:#5ec8ff;box-shadow:0 0 8px #5ec8ff}
+  .dot.quake{background:#ff9f43;box-shadow:0 0 8px #ff9f43}
+  .pulse{animation:blink 1.4s ease-in-out infinite}
+  @keyframes blink{0%,100%{opacity:1}50%{opacity:.35}}
+
+  /* ---------- footer legend ---------- */
+  footer{
+    position:fixed;bottom:0;right:0;left:0;
+    padding:10px 14px calc(10px + env(safe-area-inset-bottom));
+    display:flex;flex-direction:column;gap:8px;
+    pointer-events:none;z-index:5;
+  }
+  .legend{
+    display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+    font-size:10.5px;color:var(--dim);
+  }
+  .chip{
+    display:inline-flex;align-items:center;gap:5px;
+    background:var(--panel);border:1px solid var(--stroke);border-radius:999px;
+    padding:4px 9px;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  }
+  .chip i{width:8px;height:8px;border-radius:50%;display:block}
+  .hint{font-size:10.5px;color:#6f87a6;text-align:center;text-shadow:0 1px 8px #000}
+  .src{font-size:9.5px;color:#5b7292;text-align:center}
+
+  /* ---------- controls ---------- */
+  .controls{
+    position:fixed;left:14px;bottom:calc(78px + env(safe-area-inset-bottom));
+    display:flex;flex-direction:column;gap:8px;z-index:6;
+  }
+  .cbtn{
+    width:42px;height:42px;border-radius:14px;border:1px solid var(--stroke);
+    background:var(--panel);color:var(--text);display:grid;place-items:center;
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+    font-size:17px;cursor:pointer;transition:transform .12s ease, background .2s;
+  }
+  .cbtn:active{transform:scale(.93)}
+  .cbtn.off{opacity:.38}
+
+  /* ---------- sheet ---------- */
+  #sheet{
+    position:fixed;left:0;right:0;bottom:0;z-index:20;
+    background:linear-gradient(180deg,rgba(14,22,38,.97),rgba(8,13,24,.99));
+    border-top:1px solid var(--stroke);
+    border-radius:22px 22px 0 0;
+    padding:14px 18px calc(20px + env(safe-area-inset-bottom));
+    transform:translateY(112%);
+    transition:transform .3s cubic-bezier(.2,.8,.2,1);
+    box-shadow:0 -18px 50px rgba(0,0,0,.6);
+    max-height:74vh;overflow:auto;
+  }
+  #sheet.open{transform:translateY(0)}
+  .grab{width:42px;height:4px;border-radius:4px;background:rgba(140,180,230,.28);margin:0 auto 12px}
+  .sheet-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+  .sheet-head .ico{
+    width:34px;height:34px;border-radius:11px;display:grid;place-items:center;
+    background:rgba(94,200,255,.14);border:1px solid rgba(94,200,255,.3);font-size:16px;flex:none;
+  }
+  .sheet-head .t{flex:1;min-width:0}
+  .sheet-head h2{margin:0;font-size:15.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sheet-head .sub{margin:2px 0 0;font-size:11.5px;color:var(--dim)}
+  .close{
+    border:1px solid var(--stroke);background:rgba(255,255,255,.04);color:var(--text);
+    width:32px;height:32px;border-radius:10px;font-size:15px;flex:none;cursor:pointer;
+  }
+  .rows{display:flex;flex-direction:column;gap:1px;border-radius:14px;overflow:hidden;background:rgba(255,255,255,.03)}
+  .row{
+    display:flex;justify-content:space-between;align-items:center;gap:14px;
+    padding:10px 13px;background:rgba(255,255,255,.025);font-size:13px;
+  }
+  .row span{color:var(--dim);font-size:12.5px}
+  .row b{font-weight:600;font-variant-numeric:tabular-nums;text-align:left}
+  .sheet-foot{margin-top:11px;font-size:11px;color:var(--dim);display:flex;justify-content:space-between;gap:10px;align-items:center}
+  .sheet-foot a{color:var(--accent);text-decoration:none;border-bottom:1px solid rgba(79,195,255,.35)}
+
+  /* ---------- toast ---------- */
+  #toast{
+    position:fixed;top:50%;left:50%;transform:translate(-50%,-50%) scale(.95);
+    background:rgba(10,16,28,.9);border:1px solid var(--stroke);border-radius:14px;
+    padding:9px 14px;font-size:12px;color:#cfe2ff;opacity:0;pointer-events:none;
+    transition:opacity .25s, transform .25s;z-index:30;
+  }
+  #toast.show{opacity:1;transform:translate(-50%,-50%) scale(1)}
+
+  /* ---------- loader ---------- */
+  #loader{
+    position:fixed;inset:0;z-index:40;background:var(--bg);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;
+    transition:opacity .6s ease;
+  }
+  #loader.hide{opacity:0;pointer-events:none}
+  .ring{
+    width:52px;height:52px;border-radius:50%;
+    border:2px solid rgba(94,200,255,.16);border-top-color:#4fc3ff;
+    animation:spin 1s linear infinite;
+  }
+  @keyframes spin{to{transform:rotate(360deg)}}
+  #loader p{margin:0;font-size:13px;color:#9db6d6}
+  #loader small{font-size:11px;color:#5b7292}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<header>
+  <div class="brand">
+    <h1>כדור ארץ חי</h1>
+    <p>מטוסים באוויר ורעידות אדמה מהיום</p>
+  </div>
+  <div class="stat">
+    <div class="pill"><i class="dot plane"></i><span>מטוסים</span><b id="planeCount">0</b></div>
+    <div class="pill"><i class="dot quake"></i><span>רעידות היום</span><b id="quakeCount">0</b></div>
+  </div>
+</header>
+
+<div class="controls">
+  <button class="cbtn" id="btnHome" title="חזרה לישראל" aria-label="חזרה לישראל">⌖</button>
+  <button class="cbtn" id="btnPlanes" title="הצג/הסתר מטוסים" aria-label="מטוסים">✈</button>
+  <button class="cbtn" id="btnQuakes" title="הצג/הסתר רעידות" aria-label="רעידות">◉</button>
+  <button class="cbtn" id="btnRefresh" title="רענון" aria-label="רענון">⟳</button>
+</div>
+
+<footer>
+  <div class="legend">
+    <span class="chip"><i style="background:#4ff0c0"></i>נמוך</span>
+    <span class="chip"><i style="background:#5ec8ff"></i>בינוני</span>
+    <span class="chip"><i style="background:#c79bff"></i>גבוה</span>
+    <span class="chip" style="color:#9db6d6">גובה טיסה</span>
+  </div>
+  <div class="legend">
+    <span class="chip"><i style="background:#5ee1a0"></i>עד 2.5</span>
+    <span class="chip"><i style="background:#ffd166"></i>2.5–4</span>
+    <span class="chip"><i style="background:#ff9f43"></i>4–5.5</span>
+    <span class="chip"><i style="background:#ff5c5c"></i>5.5+</span>
+    <span class="chip" style="color:#9db6d6">עוצמת רעידה</span>
+  </div>
+  <div class="hint">גרור כדי לסובב · צבוט כדי להתקרב · הקש על נקודה לפרטים</div>
+  <div class="src">נתונים חיים: adsb.lol (מטוסים) · USGS (רעידות אדמה)</div>
+</footer>
+
+<div id="sheet" role="dialog" aria-modal="false">
+  <div class="grab"></div>
+  <div class="sheet-head">
+    <div class="ico" id="sheetIco">✈</div>
+    <div class="t">
+      <h2 id="sheetTitle">—</h2>
+      <p class="sub" id="sheetSub">—</p>
+    </div>
+    <button class="close" id="sheetClose" aria-label="סגור">✕</button>
+  </div>
+  <div class="rows" id="sheetRows"></div>
+  <div class="sheet-foot"><span id="sheetFoot"></span><span id="sheetLink"></span></div>
+</div>
+
+<div id="toast"></div>
+
+<div id="loader">
+  <div class="ring"></div>
+  <p>טוען את העולם…</p>
+  <small>מתחבר ללווייני ADS-B ולמכון הגיאולוגי האמריקאי</small>
+</div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>
