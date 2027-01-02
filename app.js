@@ -300,6 +300,19 @@ const rocketTex = canvasTex(96, (ctx, s) => {
   ctx.beginPath(); ctx.arc(0, -6, 5, 0, 6.2832); ctx.fill();
 });
 
+const sirenTex = canvasTex(96, (ctx, s) => {
+  ctx.clearRect(0, 0, s, s);
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(s * 0.5, s * 0.44, s * 0.19, 0, 6.2832); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(s * 0.5 - s * 0.06, s * 0.60); ctx.lineTo(s * 0.5 + s * 0.06, s * 0.60);
+  ctx.lineTo(s * 0.5 + s * 0.14, s * 0.84); ctx.lineTo(s * 0.5 - s * 0.14, s * 0.84);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = s * 0.06;
+  ctx.beginPath(); ctx.arc(s * 0.5, s * 0.44, s * 0.30, -0.9, 0.9); ctx.stroke();
+  ctx.beginPath(); ctx.arc(s * 0.5, s * 0.44, s * 0.30, Math.PI - 0.9, Math.PI + 0.9); ctx.stroke();
+});
+
 const satTex = canvasTex(96, (ctx, s) => {
   ctx.fillStyle = '#fff';
   ctx.fillRect(s * 0.42, s * 0.40, s * 0.16, s * 0.20);
@@ -394,6 +407,10 @@ const state = {
   quakes: [],
   events: [],
   sats: [],
+  alerts: [],
+  sirenCount: 0,
+  sirenAt: 0,
+  sirenReady: false,
   launches: [],
   launched: [],
   launchesAt: 0,
@@ -404,7 +421,7 @@ const state = {
   layers: {
     planes: true, quakes: true, storms: true, fires: true, volcanoes: true,
     floods: false, tsunami: true, heat: false, rain: false, aurora: false,
-    sats: true, launches: true, names: true, night: true
+    sats: true, launches: true, alerts: true, names: true, night: true
   }
 };
 
@@ -479,6 +496,7 @@ const evLayers = {
 };
 const satLayer = createPoints(satTex, MAX_SATS, { order: 6 });
 const launchLayer = createPoints(rocketTex, 40, { order: 6, pulse: true });
+const alertLayer = createPoints(sirenTex, 400, { order: 7, pulse: true });
 
 /* satellite orbit rings */
 const orbitGroup = new THREE.Group();
@@ -1081,6 +1099,164 @@ function rebuildEvents() {
 }
 
 /* ============================================================
+   Home Front Command alerts, via Siren (community feed)
+   Needs a free public key (pb_...) registered to this site's origin.
+   Without a key the layer stays locked and shows nothing.
+   ============================================================ */
+const SIREN_KEY = '';   // public key, bound to origin https://railrunner-fiw9.github.io
+const SIREN_API = 'https://api.siren.co.il';
+const ALERT_TYPES = {
+  missiles:                 { he: 'ירי רקטות וטילים', ico: '🚨', hex: '#ff2d55', alarm: true },
+  general:                  { he: 'התרעה כללית',      ico: '⚠️', hex: '#ff2d55', alarm: true },
+  hostileAircraftIntrusion: { he: 'כלי טיס עוין',      ico: '✈️', hex: '#ff6b3d', alarm: true },
+  earthQuake:               { he: 'התרעת רעידת אדמה',  ico: '◉',  hex: '#ff9f43', alarm: true },
+  tsunami:                  { he: 'התרעת צונאמי',      ico: '🌊', hex: '#2d9fff', alarm: true },
+  radiologicalEvent:        { he: 'אירוע רדיולוגי',    ico: '☢️', hex: '#d9ff45', alarm: true },
+  hazardousMaterials:       { he: 'חומרים מסוכנים',    ico: '☣️', hex: '#a0ff45', alarm: true },
+  terroristInfiltration:    { he: 'חדירת מחבלים',      ico: '⚠️', hex: '#ff2d55', alarm: true },
+  newsFlash:                { he: 'התרעה מקדימה',      ico: '⚠️', hex: '#ffb020', alarm: false }
+};
+let sirenCityMap = null;
+let sirenBackoff = 0;
+let alertPick = [];
+let alertDirty = false;
+let lastSirenIds = '';
+
+async function fetchSirenCities() {
+  if (sirenCityMap) return sirenCityMap;
+  const cached = load('siren-cities-v1', 7 * 24 * 3600000);
+  if (cached && cached.map) { sirenCityMap = cached.map; return sirenCityMap; }
+  const r = await fetch(SIREN_API + '/data/cities?include=coords&limit=2000', {
+    headers: { 'X-API-Key': SIREN_KEY, 'Accept': 'application/json' }, cache: 'no-store'
+  });
+  if (!r.ok) throw new Error('cities HTTP ' + r.status);
+  const j = await r.json();
+  const map = {};
+  for (const c of (j.data || [])) {
+    if (c && c.name && typeof c.lat === 'number' && typeof c.lng === 'number') map[c.name] = [c.lat, c.lng];
+  }
+  sirenCityMap = map;
+  store('siren-cities-v1', { map });
+  return map;
+}
+
+async function fetchSiren() {
+  if (!SIREN_KEY) { state.sirenReady = false; return 0; }
+  if (Date.now() < sirenBackoff) return state.sirenCount;
+  try {
+    const r = await fetch(SIREN_API + '/active', {
+      headers: { 'X-API-Key': SIREN_KEY, 'Accept': 'application/json' }, cache: 'no-store'
+    });
+    if (r.status === 401) { state.sirenReady = false; state.sirenErr = 'המפתח לא תקין או לא לשימוש מהאתר הזה'; return 0; }
+    if (r.status === 429) { sirenBackoff = Date.now() + 60000; return state.sirenCount; }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    let map = {};
+    try { map = await fetchSirenCities(); } catch (e) { map = sirenCityMap || {}; }
+    const alerts = [];
+    let missing = 0;
+    for (const type in j) {
+      if (/Drill$/.test(type)) continue;
+      const cities = Array.isArray(j[type]) ? j[type] : [];
+      if (!cities.length) continue;
+      const placed = [];
+      for (const name of cities) {
+        const ll = map[name];
+        if (ll) placed.push({ name, lat: ll[0], lon: ll[1] });
+        else { missing++; placed.push({ name, lat: null, lon: null }); }
+      }
+      alerts.push({ type, he: (ALERT_TYPES[type] || {}).he || type, ico: (ALERT_TYPES[type] || {}).ico || '⚠️', cities: placed });
+    }
+    state.alerts = alerts;
+    state.sirenCount = alerts.reduce((n, a) => n + a.cities.filter(c => c.lat != null).length, 0);
+    state.sirenMissing = missing;
+    state.sirenAt = Date.now();
+    state.sirenReady = true;
+    state.sirenErr = '';
+    alertDirty = true;
+    const ids = alerts.map(a => a.type + ':' + a.cities.length).join('|');
+    if (ids && ids !== lastSirenIds) {
+      lastSirenIds = ids;
+      const worst = alerts.find(a => (ALERT_TYPES[a.type] || {}).alarm) || alerts[0];
+      if (worst && (ALERT_TYPES[worst.type] || {}).alarm) SFX.alarm();
+      showSirenBar();
+    } else if (!ids) { lastSirenIds = ''; hideSirenBar(); }
+    updateChipCounts();
+    return state.sirenCount;
+  } catch (e) {
+    state.sirenErr = 'לא מצליח לקרוא התראות כרגע';
+    return state.sirenCount;
+  }
+}
+
+function rebuildAlerts() {
+  const v = new THREE.Vector3();
+  const picks = [];
+  let i = 0;
+  for (const a of state.alerts) {
+    const t = ALERT_TYPES[a.type] || ALERT_TYPES.general;
+    const col = new THREE.Color(t.hex);
+    for (const c of a.cities) {
+      if (c.lat == null || i >= 400) continue;
+      latLonToVec3(c.lat, c.lon, 1.024, v);
+      alertLayer.pos[i * 3] = v.x; alertLayer.pos[i * 3 + 1] = v.y; alertLayer.pos[i * 3 + 2] = v.z;
+      alertLayer.size[i] = 20;
+      alertLayer.phase[i] = Math.random() * 6.28;
+      alertLayer.col[i * 3] = col.r; alertLayer.col[i * 3 + 1] = col.g; alertLayer.col[i * 3 + 2] = col.b;
+      picks.push({ type: 'siren', data: { ...c, alertType: a.type, he: a.he }, pos: v.clone() });
+      i++;
+    }
+  }
+  alertLayer.commit(i);
+  alertPick = picks;
+  alertDirty = false;
+}
+
+const sirenBar = $('sirenbar');
+function showSirenBar() {
+  if (!sirenBar || !state.alerts.length) return;
+  const first = state.alerts[0];
+  const total = state.alerts.reduce((n, a) => n + a.cities.length, 0);
+  const names = first.cities.slice(0, 2).map(c => c.name).join(', ') + (first.cities.length > 2 ? ' ועוד' : '');
+  $('sbTxt').innerHTML = `<b>${first.ico} ${first.he}</b> · ${total} יישובים${names ? ' · ' + names : ''}`;
+  sirenBar.classList.add('on');
+  const qbar = $('alertbar'); if (qbar) qbar.classList.remove('on');
+  updateSirenBarTime();
+}
+function hideSirenBar() { if (sirenBar) sirenBar.classList.remove('on'); }
+function updateSirenBarTime() {
+  if (!sirenBar || !sirenBar.classList.contains('on')) return;
+  const el = $('sbTime');
+  if (el) el.textContent = state.sirenAt ? relTime(state.sirenAt) : '';
+}
+
+(function wireSirenBar() {
+  const bar = $('sirenbar');
+  if (!bar) return;
+  bar.addEventListener('click', (e) => {
+    if (e.target && e.target.id === 'sbClose') { hideSirenBar(); return; }
+    sirenSheet();
+    sheet.classList.add('open');
+    SFX.click();
+  });
+})();
+
+function sirenSheet() {
+  const rows = $('sheetRows'), actions = $('sheetActions');
+  setSheetHead('🚨', '#ff2d55', 'התראות פיקוד העורף', 'מקור קהילתי · Siren');
+  const list = [];
+  for (const a of state.alerts) {
+    for (const c of a.cities) list.push([a.he, c.name]);
+  }
+  rows.innerHTML = list.slice(0, 40).map(([t, c]) => `<div class="row"><span>${t}</span><b>${c}</b></div>`).join('')
+    || '<div class="row"><span>אין התראות פעילות</span><b>—</b></div>';
+  $('sheetFoot').textContent = 'Siren · מקור קהילתי, לא שירות רשמי · עודכן ' + relTime(state.sirenAt || Date.now());
+  $('sheetLink').innerHTML = '<a href="https://www.oref.org.il/" target="_blank" rel="noopener">לאתר פיקוד העורף ↗</a>';
+  actions.innerHTML = '<button class="sbtn" id="actFly">טוס לישראל</button>';
+  $('actFly').onclick = () => flyToPoint(HOME.lat, HOME.lon, 1.9);
+}
+
+/* ============================================================
    Rocket launches (real data: Launch Library 2)
    ============================================================ */
 const LL2 = 'https://ll.thespacedevs.com/2.2.0/launch/';
@@ -1390,6 +1566,7 @@ function pick(x, y) {
       if (d < bestD) { bestD = d; best = item; }
     }
   };
+  if (state.layers.alerts) scan(alertPick);
   if (state.layers.launches) scan(launchPick);
   if (state.layers.planes) scan(planePick);
   if (state.layers.quakes) scan(quakePick);
@@ -1443,6 +1620,22 @@ function openSheet(hit) {
   link.innerHTML = ''; actions.innerHTML = ''; foot.textContent = '';
   const d = hit.data;
 
+  if (hit.type === 'siren') {
+    const c = d || {};
+    setSheetHead('🚨', (ALERT_TYPES[c.alertType] || {}).hex || '#ff2d55', c.name || 'התרעה', c.he || '');
+    rows.innerHTML = rowsHTML([
+      ['סוג התרעה', c.he || '—'],
+      ['יישוב', c.name || '—'],
+      ['עודכן', state.sirenAt ? relTime(state.sirenAt) : '—']
+    ]);
+    foot.textContent = 'Siren · מקור קהילתי, לא שירות רשמי · ההנחיות הרשמיות בפיקוד העורף';
+    link.innerHTML = '<a href="https://www.oref.org.il/" target="_blank" rel="noopener">פיקוד העורף ↗</a>';
+    actions.innerHTML = '<button class="sbtn" id="actFly">טוס לשם</button>';
+    if (c.lat != null) $('actFly').onclick = () => flyToPoint(c.lat, c.lon, 1.5);
+    else $('actFly').onclick = () => flyToPoint(HOME.lat, HOME.lon, 1.9);
+    sheet.classList.add('open');
+    return;
+  }
   if (hit.type === 'plane') {
     setSheetHead('✈', '#5ec8ff', d.flight || d.reg || d.hex.toUpperCase(), 'מטוס באוויר · ' + (d.region || ''));
     const altM = Math.round(d.alt * 0.3048);
@@ -1618,6 +1811,7 @@ const LAYER_DEFS = [
   { id: 'heat', label: 'חום', ico: '🌡', count: () => (state.heat ? 1 : 0) },
   { id: 'rain', label: 'גשם', ico: '🌧', count: () => (state.heat ? 1 : 0) },
   { id: 'aurora', label: 'זוהר הקוטב', ico: '🟢', count: () => (state.kp ? 'Kp ' + state.kp.kp.toFixed(1) : 0) },
+  { id: 'alerts', label: 'התראות', ico: '🚨', count: () => state.sirenCount || 0 },
   { id: 'launches', label: 'שיגורים', ico: '🚀', count: () => state.launches.length + state.launched.length },
   { id: 'sats', label: 'לוויינים', ico: '🛰', count: () => state.sats.length },
   { id: 'names', label: 'שמות', ico: '🔤', count: () => 0 },
@@ -1641,6 +1835,10 @@ function updateChipCounts() {
   }
 }
 async function toggleLayer(id) {
+  if (id === 'alerts' && !SIREN_KEY) {
+    toast('שכבת ההתראות תופעל כשיהיה מפתח ציבורי של Siren');
+    return;
+  }
   state.layers[id] = !state.layers[id];
   const chip = document.querySelector(`.chip[data-id="${id}"]`);
   if (chip) { chip.classList.toggle('on', state.layers[id]); chip.classList.toggle('off', !state.layers[id]); }
@@ -1676,6 +1874,7 @@ function applyLayerVisibility() {
     else if (k === 'tsunami') vis = state.layers.tsunami;
     evLayers[k].points.visible = vis;
   }
+  alertLayer.points.visible = state.layers.alerts;
   launchLayer.points.visible = state.layers.launches;
   satLayer.points.visible = state.layers.sats;
   orbitGroup.visible = state.layers.sats;
@@ -1925,6 +2124,19 @@ const SFX = (() => {
     const g = c.createGain(); ramp(g.gain, t0, 0.004, 0.08, 0.08);
     o.connect(g).connect(master); o.start(t0); o.stop(t0 + 0.13);
   }
+  function alarm() {
+    if (!unlocked) return;
+    const c = ensure(); if (!c || muted) return;
+    const t0 = c.currentTime + 0.02;
+    for (let k = 0; k < 3; k++) {
+      const o = c.createOscillator(); o.type = 'square';
+      o.frequency.setValueAtTime(760, t0 + k * 0.34);
+      o.frequency.linearRampToValueAtTime(520, t0 + k * 0.34 + 0.28);
+      const g = c.createGain();
+      ramp(g.gain, t0 + k * 0.34, 0.01, 0.26, 0.14);
+      o.connect(g).connect(master); o.start(t0 + k * 0.34); o.stop(t0 + k * 0.34 + 0.32);
+    }
+  }
   function setMuted(m) {
     muted = !!m;
     store('le-mute-v1', muted);
@@ -1932,7 +2144,7 @@ const SFX = (() => {
     const b = $('btnSound');
     if (b) { b.textContent = muted ? '🔇' : '🔊'; b.classList.toggle('on', !muted); }
   }
-  return { resume, boom, click, setMuted, get muted() { return muted; } };
+  return { resume, boom, click, alarm, setMuted, get muted() { return muted; } };
 })();
 
 /* --- expanding shockwave rings on the globe --- */
@@ -1978,6 +2190,7 @@ let alertQuakeId = null, alertHideTimer = 0;
 
 function showAlert(q) {
   const bar = $('alertbar'); if (!bar) return;
+  if (state.alerts && state.alerts.length) return;   // a real emergency alert owns the top of the screen
   alertQuakeId = q.id;
   bar._q = q;
   $('alertTxt').innerHTML = `<b>רעידת אדמה M${q.mag.toFixed(1)}</b> · ${q.place} · ${relTime(q.time)}`;
@@ -2087,6 +2300,7 @@ function frame(t) {
   if (launchDirty) rebuildLaunches();
   if (quakeDirty) rebuildQuakes();
   updateShocks(t);
+  if (alertDirty) rebuildAlerts();
 
   if (state.layers.sats && state.sats.length) {
     if (t - satTick > 700) { rebuildSats(); satTick = t; }
@@ -2119,7 +2333,8 @@ async function boot() {
   state.natEvents = [];
   window.__le = state;
   window.__leDbg = { fetchHeat, paintHeat, paintRain, fetchAurora, fetchKp, fetchTsunami, refreshNatural, fetchSats };
-  window.__leLive = { shocks, spawnShock, onQuakesUpdated, SFX, showAlert, hideAlert, planePick: () => planePick, launchPick: () => launchPick, updateLaunchBar, applyLaunches };
+  window.__leLive = { shocks, spawnShock, onQuakesUpdated, SFX, showAlert, hideAlert, planePick: () => planePick, launchPick: () => launchPick, updateLaunchBar, applyLaunches, setAlerts: (a) => { state.alerts = a; state.sirenCount = a.reduce((n,x)=>n+x.cities.filter(c=>c.lat!=null).length,0); state.sirenAt = Date.now(); alertDirty = true; updateChipCounts(); showSirenBar(); }, alertPick: () => alertPick };
+  if (!SIREN_KEY) state.layers.alerts = false;
   applyOrientation();
   buildChips();
   fillPlaces();
@@ -2138,6 +2353,7 @@ async function boot() {
     refreshNatural(),
     fetchSats(),
     fetchLaunches(),
+    fetchSiren(),
     fetchKp(),
     first[0] ? fetchRegion(first[0]) : Promise.resolve(0)
   ]);
@@ -2147,12 +2363,14 @@ async function boot() {
   setTimeout(() => $('loader').classList.add('hide'), 350);
   toast('הקש על נקודה לפרטים · גרור לסיבוב · צבוט לזום');
 
-  setInterval(() => { fetchQuakes(); }, 300000);
+  setInterval(() => { fetchQuakes(); }, 60000);
   setInterval(() => { refreshNatural(); }, 900000);
   setInterval(() => { fetchTsunami().then(list => { const others = state.natEvents.filter(e => e.kind !== 'tsunami'); state.natEvents = [...others, ...list]; rebuildEvents(); updateChipCounts(); }); }, 600000);
   setInterval(() => { fetchKp(); if (state.layers.aurora) fetchAurora(); }, 1800000);
   setInterval(() => { fetchSats(); }, 6 * 3600000);
   setInterval(() => { fetchLaunches(); }, 45 * 60000);
+  setInterval(() => { if (SIREN_KEY && !document.hidden) fetchSiren(); }, 5000);
+  setInterval(updateSirenBarTime, 1000);
   setInterval(() => {
     if (state.layers.heat || state.layers.rain) {
       fetchHeat().then(ok => { if (ok) { paintHeat(); paintRain(); } });
