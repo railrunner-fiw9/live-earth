@@ -162,6 +162,13 @@ header{
   backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
 }
 #sirenbar.on{display:flex;animation:alertIn .3s cubic-bezier(.2,.8,.2,1)}
+#sirenbar.stale{background:rgba(90,30,10,.92);border-color:rgba(255,176,32,.6)}
+#sirenbar.stale .sb-time{color:#ffd18a}
+.siren-status{background:rgba(255,255,255,.04)}
+.siren-status.ok{border-inline-start:3px solid #35d07f}
+.siren-status.checking{border-inline-start:3px solid #7ecbff}
+.siren-status.stale,.siren-status.error{border-inline-start:3px solid #ffb020;background:rgba(255,176,32,.1)}
+.siren-status.off{border-inline-start:3px solid #8a93a6}
 #sirenbar .sb-ico{font-size:15px;flex:none;animation:blink .9s ease-in-out infinite}
 #sirenbar .sb-txt{flex:1;min-width:0;line-height:1.35;overflow:hidden;text-overflow:ellipsis}
 #sirenbar .sb-time{flex:none;font-size:10.5px;color:#ffc2cf;font-variant-numeric:tabular-nums}
@@ -301,6 +308,6 @@ header{
   <small>מפה, מטוסים, רעידות, סופות, לוויינים</small>
 </div>
 
-<script type="module" src="./app.js?v=19"></script>
+<script type="module" src="./app.js?v=20"></script>
 </body>
 </html>
