@@ -282,6 +282,24 @@ const sunTex = canvasTex(96, (ctx, s) => {
     ctx.stroke();
   }
 });
+const rocketTex = canvasTex(96, (ctx, s) => {
+  ctx.clearRect(0, 0, s, s);
+  ctx.translate(s / 2, s / 2);
+  ctx.fillStyle = 'rgba(255,190,70,.95)';
+  ctx.beginPath(); ctx.moveTo(-9, 16); ctx.lineTo(0, 40); ctx.lineTo(9, 16); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(0, -34);
+  ctx.quadraticCurveTo(13, -8, 13, 14);
+  ctx.lineTo(-13, 14);
+  ctx.quadraticCurveTo(-13, -8, 0, -34);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-13, 2); ctx.lineTo(-24, 20); ctx.lineTo(-13, 16); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(13, 2); ctx.lineTo(24, 20); ctx.lineTo(13, 16); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#0a1424';
+  ctx.beginPath(); ctx.arc(0, -6, 5, 0, 6.2832); ctx.fill();
+});
+
 const satTex = canvasTex(96, (ctx, s) => {
   ctx.fillStyle = '#fff';
   ctx.fillRect(s * 0.42, s * 0.40, s * 0.16, s * 0.20);
@@ -376,6 +394,9 @@ const state = {
   quakes: [],
   events: [],
   sats: [],
+  launches: [],
+  launched: [],
+  launchesAt: 0,
   kp: null,
   kpHistory: [],
   heat: null,
@@ -383,7 +404,7 @@ const state = {
   layers: {
     planes: true, quakes: true, storms: true, fires: true, volcanoes: true,
     floods: false, tsunami: true, heat: false, rain: false, aurora: false,
-    sats: true, names: true, night: true
+    sats: true, launches: true, names: true, night: true
   }
 };
 
@@ -457,6 +478,7 @@ const evLayers = {
   tsunami: createPoints(waveTex, 120, { pulse: true, order: 6 })
 };
 const satLayer = createPoints(satTex, MAX_SATS, { order: 6 });
+const launchLayer = createPoints(rocketTex, 40, { order: 6, pulse: true });
 
 /* satellite orbit rings */
 const orbitGroup = new THREE.Group();
@@ -635,6 +657,7 @@ async function fetchQuakes() {
       })
       .sort((a, b) => b.mag - a.mag);
     quakeDirty = true;
+    onQuakesUpdated();
     return state.quakes.length;
   } catch (e) { return 0; }
 }
@@ -963,13 +986,25 @@ function rebuildPlanes() {
     if (i >= MAX_PLANES) break;
     const age = now - p.seen;
     if (age > PLANE_TTL) { state.planes.delete(p.hex); continue; }
-    latLonToVec3(p.lat, p.lon, 1.0135, v);
+    // dead reckoning: move the icon along its reported heading and speed between ADS-B updates
+    let plat = p.lat, plon = p.lon;
+    const dtSec = Math.min(Math.max(age, 0), 180000) / 1000;
+    if (p.gs && p.track != null && dtSec > 0.5) {
+      const distM = p.gs * 0.514444 * dtSec;
+      const br = p.track * Math.PI / 180;
+      plat += (distM * Math.cos(br)) / 111320;
+      const cosLat = Math.cos(p.lat * Math.PI / 180) || 1e-6;
+      plon += (distM * Math.sin(br)) / (111320 * cosLat);
+      if (plon > 180) plon -= 360;
+      if (plon < -180) plon += 360;
+    }
+    latLonToVec3(plat, plon, 1.0135, v);
     planeLayer.pos[i * 3] = v.x; planeLayer.pos[i * 3 + 1] = v.y; planeLayer.pos[i * 3 + 2] = v.z;
     planeLayer.size[i] = 9 + Math.min(4, (p.alt || 0) / 12000);
     const c = altitudeColor(p.alt || 0);
     const fade = age < 150000 ? 1 : Math.max(0.4, 1 - (age - 150000) / 150000);
     planeLayer.col[i * 3] = c.r * fade; planeLayer.col[i * 3 + 1] = c.g * fade; planeLayer.col[i * 3 + 2] = c.b * fade;
-    picks.push({ type: 'plane', data: p, pos: v.clone() });
+    picks.push({ type: 'plane', data: (plat !== p.lat || plon !== p.lon) ? Object.assign({}, p, { lat: plat, lon: plon, est: true }) : p, pos: v.clone() });
     i++;
   }
   planeLayer.commit(i);
@@ -1044,6 +1079,147 @@ function rebuildEvents() {
   eventPick = picks;
   $('cEvents').textContent = nf.format(state.natEvents.length + state.quakes.filter(q => q.mag >= 4).length);
 }
+
+/* ============================================================
+   Rocket launches (real data: Launch Library 2)
+   ============================================================ */
+const LL2 = 'https://ll.thespacedevs.com/2.2.0/launch/';
+let launchDirty = false;
+let launchPick = [];
+
+function mapLaunch(r) {
+  const pad = r.pad || {};
+  const loc = pad.location || {};
+  const lat = pad.latitude != null ? Number(pad.latitude) : (loc.latitude != null ? Number(loc.latitude) : null);
+  const lon = pad.longitude != null ? Number(pad.longitude) : (loc.longitude != null ? Number(loc.longitude) : null);
+  if (lat == null || lon == null || !isFinite(lat) || !isFinite(lon)) return null;
+  return {
+    id: r.id,
+    name: r.name || 'שיגור',
+    mission: (r.mission && r.mission.name) || r.name || '',
+    provider: (r.launch_service_provider && r.launch_service_provider.name) || '',
+    rocket: ((r.rocket && r.rocket.configuration && r.rocket.configuration.full_name) || ''),
+    pad: pad.name || '',
+    site: loc.name || '',
+    country: (pad.country && pad.country.name) || '',
+    lat, lon,
+    net: Date.parse(r.net),
+    status: (r.status && r.status.abbrev) || '',
+    statusHe: launchStatusHe((r.status && r.status.abbrev) || ''),
+    url: r.url || '',
+    webcast: !!(r.webcast_live),
+    prob: r.probability
+  };
+}
+
+function launchStatusHe(abbr) {
+  const m = { Go: 'מוכן לשיגור', TBC: 'טרם אושר', TBD: 'תאריך לא סופי', Success: 'הצלחה', Failure: 'כשל', 'In Flight': 'בטיסה', Hold: 'מעוכב' };
+  return m[abbr] || abbr || '';
+}
+
+async function fetchLaunches() {
+  const cached = load('launches-v2', 6 * 3600000);
+  if (cached && cached.list && cached.list.length) applyLaunches(cached.list, cached.at || Date.now());
+  try {
+    const [up, prev] = await Promise.all([
+      getJSON(LL2 + 'upcoming/?limit=12&mode=detailed'),
+      getJSON(LL2 + 'previous/?limit=6&mode=detailed')
+    ]);
+    const list = [];
+    for (const r of (up.results || [])) { const m = mapLaunch(r); if (m) list.push(m); }
+    const now = Date.now();
+    for (const r of (prev.results || [])) {
+      const m = mapLaunch(r);
+      if (!m) continue;
+      if (now - m.net > 0 && now - m.net < 18 * 3600000) list.push(m);
+    }
+    store('launches-v2', { at: now, list });
+    applyLaunches(list, now);
+    return list.length;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function applyLaunches(list, at) {
+  const now = Date.now();
+  const fresh = list.filter(l => now - l.net < 18 * 3600000 || l.net > now);
+  state.launches = fresh.filter(l => l.net > now - 20 * 60000).sort((a, b) => a.net - b.net);
+  state.launched = fresh.filter(l => l.net <= now - 20 * 60000 && now - l.net < 18 * 3600000).sort((a, b) => b.net - a.net);
+  state.launchesAt = at || now;
+  launchDirty = true;
+  updateLaunchBar();
+  updateChipCounts();
+  updateLegend();
+}
+
+function rebuildLaunches() {
+  const v = new THREE.Vector3();
+  const picks = [];
+  let i = 0;
+  const now = Date.now();
+  const all = [...state.launches, ...state.launched];
+  for (const l of all) {
+    if (i >= 40) break;
+    latLonToVec3(l.lat, l.lon, 1.022, v);
+    launchLayer.pos[i * 3] = v.x; launchLayer.pos[i * 3 + 1] = v.y; launchLayer.pos[i * 3 + 2] = v.z;
+    launchLayer.size[i] = 14;
+    launchLayer.phase[i] = Math.random() * 6.28;
+    const launched = l.net <= now - 20 * 60000;
+    const soon = !launched && l.net - now < 3600000;
+    const c = new THREE.Color(launched ? 0x7cffb2 : soon ? 0xff7a1a : 0xffd166);
+    launchLayer.col[i * 3] = c.r; launchLayer.col[i * 3 + 1] = c.g; launchLayer.col[i * 3 + 2] = c.b;
+    picks.push({ type: 'launch', data: l, pos: v.clone() });
+    i++;
+  }
+  launchLayer.commit(i);
+  launchPick = picks;
+  launchDirty = false;
+}
+
+/* --- countdown bar, ticks every second --- */
+const launchBar = $('launchbar');
+function fmtDur(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const hms = `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  return d > 0 ? `${d} ימים ${hms}` : hms;
+}
+function nextLaunch() {
+  const now = Date.now();
+  const upcoming = state.launches.filter(l => l.net > now - 20 * 60000).sort((a, b) => a.net - b.net);
+  return upcoming[0] || null;
+}
+function updateLaunchBar() {
+  if (!launchBar) return;
+  if (!state.layers.launches) { launchBar.classList.add('hidden'); return; }
+  const l = nextLaunch();
+  if (!l) { launchBar.classList.add('hidden'); return; }
+  const now = Date.now();
+  const d = l.net - now;
+  launchBar.classList.remove('hidden');
+  launchBar.classList.toggle('now', d <= 0);
+  launchBar._l = l;
+  const name = (l.mission || l.name || '').slice(0, 42);
+  $('lbTxt').textContent = d > 0 ? `השיגור הבא: ${name}` : `בשיגור עכשיו: ${name}`;
+  $('lbTime').textContent = d > 0 ? 'בעוד ' + fmtDur(d) : 'T+' + fmtDur(-d);
+}
+
+if (launchBar) {
+  launchBar.addEventListener('click', () => {
+    const l = launchBar._l;
+    if (!l) return;
+    flyToPoint(l.lat, l.lon, 1.5);
+    openSheet({ type: 'launch', data: l });
+    SFX.click();
+  });
+}
+
+function liveTick() {
+  updateLaunchBar();
+  if (state.layers.planes && !planeDirty) planeDirty = true;
+}
+setInterval(liveTick, 1000);
 
 function rebuildSats() {
   const v = new THREE.Vector3();
@@ -1209,6 +1385,7 @@ function pick(x, y) {
       if (d < bestD) { bestD = d; best = item; }
     }
   };
+  if (state.layers.launches) scan(launchPick);
   if (state.layers.planes) scan(planePick);
   if (state.layers.quakes) scan(quakePick);
   scan(eventPick);
@@ -1274,9 +1451,9 @@ function openSheet(hit) {
       ['עלייה/ירידה', d.vs == null ? '—' : `${d.vs > 0 ? '↑' : '↓'} ${nf.format(Math.abs(Math.round(d.vs * 0.3048)))} מ׳/דק׳`],
       ['קוד זיהוי (squawk)', d.squawk || '—'],
       ['מרחק ממך', `${nf.format(dist)} ק״מ`],
-      ['מיקום', coordStr(d.lat, d.lon)]
+      ['מיקום', coordStr(d.lat, d.lon) + (d.est ? ' (משוער לפי כיוון ומהירות)' : '')]
     ]);
-    foot.textContent = 'נתוני ADS-B · avioadsb.org · ' + relTime(d.seen);
+    foot.textContent = 'נתוני ADS-B · avioadsb.org · אות אחרון ' + relTime(d.seen);
     actions.innerHTML = '<button class="sbtn" id="actFly">טוס לשם</button><button class="sbtn" id="actTrack">עקוב</button>';
     $('actFly').onclick = () => flyToPoint(d.lat, d.lon, 1.6);
     $('actTrack').onclick = () => { trackTarget = d.hex; toast('עוקב אחרי ' + (d.flight || d.hex)); };
@@ -1316,6 +1493,28 @@ function openSheet(hit) {
     if (d.url) link.innerHTML = `<a href="${d.url}" target="_blank" rel="noopener">לדוח המלא ↗</a>`;
     actions.innerHTML = '<button class="sbtn" id="actFly">טוס לשם</button>';
     $('actFly').onclick = () => flyToPoint(d.lat, d.lon, 1.6);
+  } else if (hit.type === 'launch') {
+    const now = Date.now();
+    const left = d.net - now;
+    setSheetHead('🚀', left > 0 ? '#ffd166' : '#7cffb2', d.mission || d.name, (d.rocket || d.provider || 'שיגור לחלל'));
+    const lr = [
+      ['זמן שיגור', timeFmt.format(new Date(d.net))],
+      [left > 0 ? 'נותר' : 'שוגר', left > 0 ? fmtDur(left) : relTime(d.net)],
+      ['סטטוס', d.statusHe || '—'],
+      ['רקטה', d.rocket || '—'],
+      ['מפעיל', d.provider || '—'],
+      ['אתר שיגור', [d.pad, d.site].filter(Boolean).join(' · ') || '—'],
+      ['מדינה', d.country || '—'],
+      ['מיקום', coordStr(d.lat, d.lon)],
+      ['מרחק ממך', `${nf.format(Math.round(haversine({ lat: HOME.lat, lon: HOME.lon }, d)))} ק״מ`]
+    ];
+    if (d.prob != null) lr.push(['סיכוי שיגור', d.prob + '%']);
+    if (d.webcast) lr.push(['שידור חי', 'יש']);
+    rows.innerHTML = rowsHTML(lr);
+    $('sheetFoot').textContent = 'Launch Library 2 · עודכן ' + relTime(state.launchesAt || now) + ' · לא שירות התרעה';
+    if (d.url) $('sheetLink').innerHTML = `<a href="${d.url}" target="_blank" rel="noopener">לדף השיגור ↗</a>`;
+    $('sheetActions').innerHTML = '<button class="sbtn" id="actFly">טוס לאתר השיגור</button>';
+    $('actFly').onclick = () => flyToPoint(d.lat, d.lon, 1.5);
   } else if (hit.type === 'sat') {
     setSheetHead('🛰', '#a9e8ff', d.label, d.name);
     const g = d.geo || satGeo(d, Date.now());
@@ -1414,6 +1613,7 @@ const LAYER_DEFS = [
   { id: 'heat', label: 'חום', ico: '🌡', count: () => (state.heat ? 1 : 0) },
   { id: 'rain', label: 'גשם', ico: '🌧', count: () => (state.heat ? 1 : 0) },
   { id: 'aurora', label: 'זוהר הקוטב', ico: '🟢', count: () => (state.kp ? 'Kp ' + state.kp.kp.toFixed(1) : 0) },
+  { id: 'launches', label: 'שיגורים', ico: '🚀', count: () => state.launches.length + state.launched.length },
   { id: 'sats', label: 'לוויינים', ico: '🛰', count: () => state.sats.length },
   { id: 'names', label: 'שמות', ico: '🔤', count: () => 0 },
   { id: 'night', label: 'לילה', ico: '🌓', count: () => 0 }
@@ -1471,6 +1671,7 @@ function applyLayerVisibility() {
     else if (k === 'tsunami') vis = state.layers.tsunami;
     evLayers[k].points.visible = vis;
   }
+  launchLayer.points.visible = state.layers.launches;
   satLayer.points.visible = state.layers.sats;
   orbitGroup.visible = state.layers.sats;
   heatOverlay.mesh.visible = state.layers.heat && !!state.heat;
@@ -1485,6 +1686,7 @@ function updateLegend() {
   if (state.layers.heat) parts.push('<span><i style="background:#3b3ecf"></i>קר</span><span><i style="background:#6bd769"></i>נוח</span><span><i style="background:#f3962d"></i>חם</span><span><i style="background:#a01515"></i>חם מאוד</span>');
   if (state.layers.rain) parts.push('<span><i style="background:#2f7fff"></i>גשם</span>');
   if (state.layers.aurora) parts.push('<span><i style="background:#35ff9e"></i>זוהר הקוטב</span>');
+  if (state.layers.launches) parts.push('<span><i style="background:#ffd166"></i>שיגור קרוב</span><span><i style="background:#7cffb2"></i>שוגר</span>');
   $('legend').innerHTML = parts.join('');
 }
 
@@ -1620,7 +1822,7 @@ function doSearch() {
   if (part) { flyToPoint(part.lat, part.lon, 1.7); toast('טס ל' + part.he); hideSearch(); return; }
   toast('לא מצאתי את ' + q);
 }
-function showSearch() { $('searchWrap').classList.add('on'); searchInput.focus(); }
+function showSearch() { hideAlert(); $('searchWrap').classList.add('on'); searchInput.focus(); }
 function hideSearch() { $('searchWrap').classList.remove('on'); searchInput.blur(); }
 $('btnSearch').addEventListener('click', () => {
   $('searchWrap').classList.contains('on') ? hideSearch() : showSearch();
@@ -1662,6 +1864,176 @@ function maybeFetchForView() {
     near.forEach(r => fetchRegion(r));
   }, 2200);
 }
+
+
+/* ============================================================
+   Live action: sound, quake shockwaves, alert bar
+   ============================================================ */
+const SFX = (() => {
+  let ctx = null, master = null;
+  let muted = load('le-mute-v1', 3650 * 24 * 3600000) === true;
+  function ensure() {
+    if (ctx) return ctx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    try { ctx = new AC(); } catch (e) { return null; }
+    master = ctx.createGain();
+    master.gain.value = muted ? 0 : 0.85;
+    master.connect(ctx.destination);
+    return ctx;
+  }
+  let unlocked = false;
+  function resume() {
+    unlocked = true;
+    const c = ensure();
+    if (c && c.state === 'suspended') c.resume();
+  }
+  function ramp(param, t0, a, d, peak) {
+    param.setValueAtTime(0.0001, t0);
+    param.exponentialRampToValueAtTime(Math.max(0.0002, peak), t0 + a);
+    param.exponentialRampToValueAtTime(0.0001, t0 + a + d);
+  }
+  // deep boom, louder and lower for stronger quakes
+  function boom(mag) {
+    if (!unlocked) return;
+    const c = ensure(); if (!c || muted) return;
+    const t0 = c.currentTime + 0.01;
+    const strength = Math.min(1, 0.35 + Math.max(0, mag) / 8);
+    const o = c.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(118, t0);
+    o.frequency.exponentialRampToValueAtTime(34, t0 + 0.55);
+    const g = c.createGain(); ramp(g.gain, t0, 0.012, 0.9, 0.5 * strength);
+    o.connect(g).connect(master); o.start(t0); o.stop(t0 + 1.15);
+    const len = Math.floor(c.sampleRate * 0.55);
+    const buf = c.createBuffer(1, len, c.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.4);
+    const src = c.createBufferSource(); src.buffer = buf;
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 380 + 520 * strength;
+    const g2 = c.createGain(); g2.gain.value = 0.2 * strength;
+    src.connect(lp).connect(g2).connect(master); src.start(t0);
+  }
+  function click() {
+    if (!unlocked) return;
+    const c = ensure(); if (!c || muted) return;
+    const t0 = c.currentTime + 0.005;
+    const o = c.createOscillator(); o.type = 'triangle'; o.frequency.value = 680;
+    const g = c.createGain(); ramp(g.gain, t0, 0.004, 0.08, 0.08);
+    o.connect(g).connect(master); o.start(t0); o.stop(t0 + 0.13);
+  }
+  function setMuted(m) {
+    muted = !!m;
+    store('le-mute-v1', muted);
+    if (master) master.gain.value = muted ? 0 : 0.85;
+    const b = $('btnSound');
+    if (b) { b.textContent = muted ? '🔇' : '🔊'; b.classList.toggle('on', !muted); }
+  }
+  return { resume, boom, click, setMuted, get muted() { return muted; } };
+})();
+
+/* --- expanding shockwave rings on the globe --- */
+const shockGroup = new THREE.Group();
+world.add(shockGroup);
+const shocks = [];
+const RING_GEO = new THREE.RingGeometry(0.9, 1, 64);
+function spawnShock(lat, lon, mag) {
+  if (shocks.length >= 10) {
+    const old = shocks.shift();
+    shockGroup.remove(old.m); old.m.material.dispose();
+  }
+  const mat = new THREE.MeshBasicMaterial({
+    color: magColor(mag), transparent: true, opacity: 0.9,
+    side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
+  });
+  const m = new THREE.Mesh(RING_GEO, mat);
+  m.position.copy(latLonToVec3(lat, lon, 1.009));
+  m.lookAt(0, 0, 0);
+  const s0 = 0.006 + Math.max(0, mag) * 0.003;
+  m.scale.setScalar(s0);
+  shockGroup.add(m);
+  shocks.push({ m, t0: performance.now(), life: 1700 + Math.max(0, mag) * 180, s0, s1: s0 + 0.022 + Math.max(0, mag) * 0.0075 });
+}
+function updateShocks(t) {
+  for (let i = shocks.length - 1; i >= 0; i--) {
+    const s = shocks[i];
+    const p = (t - s.t0) / s.life;
+    if (p >= 1) {
+      shockGroup.remove(s.m); s.m.material.dispose(); shocks.splice(i, 1); continue;
+    }
+    const e = 1 - Math.pow(1 - p, 2.2);
+    s.m.scale.setScalar(s.s0 + (s.s1 - s.s0) * e);
+    s.m.material.opacity = 0.85 * Math.pow(1 - p, 1.6);
+  }
+}
+
+/* --- live alert bar for new strong quakes --- */
+const seenQuakeIds = new Set();
+const alertDismissed = new Set();
+const ALERT_MIN_MAG = 4.0, ALERT_MAX_AGE = 90 * 60000, RING_MAX_AGE = 15 * 60000;
+let alertQuakeId = null, alertHideTimer = 0;
+
+function showAlert(q) {
+  const bar = $('alertbar'); if (!bar) return;
+  alertQuakeId = q.id;
+  bar._q = q;
+  $('alertTxt').innerHTML = `<b>רעידת אדמה M${q.mag.toFixed(1)}</b> · ${q.place} · ${relTime(q.time)}`;
+  bar.classList.add('on');
+  const ck = $('clock'); if (ck) ck.style.opacity = '0';
+  clearTimeout(alertHideTimer);
+  alertHideTimer = setTimeout(() => hideAlert(), 14000);
+}
+function hideAlert() {
+  const bar = $('alertbar'); if (bar) bar.classList.remove('on');
+  const ck = $('clock'); if (ck) ck.style.opacity = '';
+  alertQuakeId = null;
+  clearTimeout(alertHideTimer);
+}
+
+function onQuakesUpdated() {
+  const now = Date.now();
+  const fresh = state.quakes.filter(q => !seenQuakeIds.has(q.id));
+  state.quakes.forEach(q => seenQuakeIds.add(q.id));
+
+  const recent = fresh
+    .filter(q => now - q.time < RING_MAX_AGE)
+    .sort((a, b) => a.time - b.time)
+    .slice(-4);
+  for (const q of recent) {
+    spawnShock(q.lat, q.lon, q.mag);
+    if (q.mag >= 3.5) SFX.boom(q.mag);
+  }
+
+  const cand = fresh
+    .filter(q => q.mag >= ALERT_MIN_MAG && now - q.time < ALERT_MAX_AGE && !alertDismissed.has(q.id))
+    .sort((a, b) => b.mag - a.mag)[0];
+  if (cand) {
+    showAlert(cand);
+    if (cand.mag >= 5) SFX.boom(cand.mag + 1);
+  } else if (alertQuakeId) {
+    const still = state.quakes.find(q => q.id === alertQuakeId);
+    if (!still || now - still.time > ALERT_MAX_AGE) hideAlert();
+  }
+}
+
+(function wireLiveAction() {
+  SFX.setMuted(SFX.muted);
+  const bs = $('btnSound');
+  if (bs) bs.addEventListener('click', () => { SFX.setMuted(!SFX.muted); if (!SFX.muted) SFX.click(); });
+  const go = $('alertGo'), x = $('alertX');
+  if (go) go.addEventListener('click', () => {
+    const bar = $('alertbar'); const q = bar && bar._q;
+    if (!q) return;
+    flyToPoint(q.lat, q.lon, 1.5);
+    openSheet({ type: 'quake', data: q });
+    hideAlert();
+  });
+  if (x) x.addEventListener('click', () => {
+    const bar = $('alertbar'); const q = bar && bar._q;
+    if (q) alertDismissed.add(q.id);
+    hideAlert();
+  });
+  window.addEventListener('pointerdown', () => SFX.resume(), { once: true, capture: true });
+})();
 
 /* ============================================================
    Frame loop
@@ -1708,7 +2080,9 @@ function frame(t) {
   for (const k in evLayers) evLayers[k].mat.uniforms.uTime.value = tt;
 
   if (planeDirty) rebuildPlanes();
+  if (launchDirty) rebuildLaunches();
   if (quakeDirty) rebuildQuakes();
+  updateShocks(t);
 
   if (state.layers.sats && state.sats.length) {
     if (t - satTick > 700) { rebuildSats(); satTick = t; }
@@ -1741,6 +2115,7 @@ async function boot() {
   state.natEvents = [];
   window.__le = state;
   window.__leDbg = { fetchHeat, paintHeat, paintRain, fetchAurora, fetchKp, fetchTsunami, refreshNatural, fetchSats };
+  window.__leLive = { shocks, spawnShock, onQuakesUpdated, SFX, showAlert, hideAlert, planePick: () => planePick, launchPick: () => launchPick, updateLaunchBar };
   applyOrientation();
   buildChips();
   fillPlaces();
@@ -1758,6 +2133,7 @@ async function boot() {
     fetchQuakes().then(() => { quakeDirty = true; }),
     refreshNatural(),
     fetchSats(),
+    fetchLaunches(),
     fetchKp(),
     first[0] ? fetchRegion(first[0]) : Promise.resolve(0)
   ]);
@@ -1772,6 +2148,7 @@ async function boot() {
   setInterval(() => { fetchTsunami().then(list => { const others = state.natEvents.filter(e => e.kind !== 'tsunami'); state.natEvents = [...others, ...list]; rebuildEvents(); updateChipCounts(); }); }, 600000);
   setInterval(() => { fetchKp(); if (state.layers.aurora) fetchAurora(); }, 1800000);
   setInterval(() => { fetchSats(); }, 6 * 3600000);
+  setInterval(() => { fetchLaunches(); }, 1800000);
   setInterval(() => {
     if (state.layers.heat || state.layers.rain) {
       fetchHeat().then(ok => { if (ok) { paintHeat(); paintRain(); } });
