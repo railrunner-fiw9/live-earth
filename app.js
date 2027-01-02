@@ -1686,7 +1686,6 @@ function updateLegend() {
   if (state.layers.heat) parts.push('<span><i style="background:#3b3ecf"></i>קר</span><span><i style="background:#6bd769"></i>נוח</span><span><i style="background:#f3962d"></i>חם</span><span><i style="background:#a01515"></i>חם מאוד</span>');
   if (state.layers.rain) parts.push('<span><i style="background:#2f7fff"></i>גשם</span>');
   if (state.layers.aurora) parts.push('<span><i style="background:#35ff9e"></i>זוהר הקוטב</span>');
-  if (state.layers.launches) parts.push('<span><i style="background:#ffd166"></i>שיגור קרוב</span><span><i style="background:#7cffb2"></i>שוגר</span>');
   $('legend').innerHTML = parts.join('');
 }
 
