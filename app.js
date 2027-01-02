@@ -1118,8 +1118,11 @@ function launchStatusHe(abbr) {
 }
 
 async function fetchLaunches() {
-  const cached = load('launches-v2', 6 * 3600000);
+  const cached = load('launches-v2', 24 * 3600000);
   if (cached && cached.list && cached.list.length) applyLaunches(cached.list, cached.at || Date.now());
+  const backoff = load('launches-backoff', 24 * 3600000);
+  if (backoff && backoff > Date.now()) return 0;
+  if (cached && cached.at && Date.now() - cached.at < 40 * 60000) return cached.list.length;
   try {
     const [up, prev] = await Promise.all([
       getJSON(LL2 + 'upcoming/?limit=12&mode=detailed'),
@@ -1137,6 +1140,8 @@ async function fetchLaunches() {
     applyLaunches(list, now);
     return list.length;
   } catch (e) {
+    // anonymous rate limit is 15 requests/hour: back off instead of retrying
+    store('launches-backoff', Date.now() + 20 * 60000);
     return 0;
   }
 }
@@ -2114,7 +2119,7 @@ async function boot() {
   state.natEvents = [];
   window.__le = state;
   window.__leDbg = { fetchHeat, paintHeat, paintRain, fetchAurora, fetchKp, fetchTsunami, refreshNatural, fetchSats };
-  window.__leLive = { shocks, spawnShock, onQuakesUpdated, SFX, showAlert, hideAlert, planePick: () => planePick, launchPick: () => launchPick, updateLaunchBar };
+  window.__leLive = { shocks, spawnShock, onQuakesUpdated, SFX, showAlert, hideAlert, planePick: () => planePick, launchPick: () => launchPick, updateLaunchBar, applyLaunches };
   applyOrientation();
   buildChips();
   fillPlaces();
@@ -2147,7 +2152,7 @@ async function boot() {
   setInterval(() => { fetchTsunami().then(list => { const others = state.natEvents.filter(e => e.kind !== 'tsunami'); state.natEvents = [...others, ...list]; rebuildEvents(); updateChipCounts(); }); }, 600000);
   setInterval(() => { fetchKp(); if (state.layers.aurora) fetchAurora(); }, 1800000);
   setInterval(() => { fetchSats(); }, 6 * 3600000);
-  setInterval(() => { fetchLaunches(); }, 1800000);
+  setInterval(() => { fetchLaunches(); }, 45 * 60000);
   setInterval(() => {
     if (state.layers.heat || state.layers.rain) {
       fetchHeat().then(ok => { if (ok) { paintHeat(); paintRain(); } });
