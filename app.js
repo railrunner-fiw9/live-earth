@@ -411,6 +411,9 @@ const state = {
   sirenCount: 0,
   sirenAt: 0,
   sirenReady: false,
+  sirenStatus: 'idle',      // idle | checking | ok | error
+  sirenErr: '',
+  sirenFailAt: 0,
   launches: [],
   launched: [],
   launchesAt: 0,
@@ -1105,6 +1108,11 @@ function rebuildEvents() {
    ============================================================ */
 const SIREN_KEY = '';   // public key, bound to origin https://railrunner-fiw9.github.io
 const SIREN_API = 'https://api.siren.co.il';
+// Official page for the alerts themselves - always linked next to the community feed.
+const HFC_ALERTS_URL = 'https://www.oref.org.il/heb/articles/means-of-alert/main/1600';
+const SIREN_POLL_MS = 5000;        // how often the feed is polled
+const SIREN_STALE_MS = 20000;      // four missed polls = the feed is no longer live
+const SIREN_UNOFFICIAL = 'מקור קהילתי · לא שירות רשמי';
 const ALERT_TYPES = {
   missiles:                 { he: 'ירי רקטות וטילים', ico: '🚨', hex: '#ff2d55', alarm: true },
   general:                  { he: 'התרעה כללית',      ico: '⚠️', hex: '#ff2d55', alarm: true },
@@ -1121,6 +1129,43 @@ let sirenBackoff = 0;
 let alertPick = [];
 let alertDirty = false;
 let lastSirenIds = '';
+
+/* Feed availability. Three things are never allowed to look like "no alerts":
+   not polled yet, a failed poll, and a poll old enough to be stale. */
+function sirenState() {
+  if (!SIREN_KEY) return 'off';
+  if (!state.sirenAt) return state.sirenStatus === 'error' ? 'error' : 'checking';
+  if (Date.now() - state.sirenAt > SIREN_STALE_MS) return 'stale';
+  if (state.sirenStatus === 'error') return 'error';   // a fresh failure, data still young
+  return 'ok';
+}
+
+function sirenAtClock() {
+  if (!state.sirenAt) return '';
+  try {
+    return new Date(state.sirenAt).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch (e) { return ''; }
+}
+
+function sirenStatusText() {
+  const st = sirenState();
+  if (st === 'off') return 'השכבה כבויה · אין חיבור למקור';
+  if (st === 'checking') return 'בודק את המקור… אין עדיין תשובה';
+  if (st === 'error' && !state.sirenAt) return 'המקור לא זמין · לא ידוע אם יש התראות כרגע';
+  const stamp = 'עדכון אחרון מהמקור ' + sirenAtClock() + ' · ' + relTime(state.sirenAt);
+  if (st === 'error') return 'המקור לא זמין כרגע · ' + stamp + ' · לא ידוע אם יש התראות';
+  if (st === 'stale') return 'הנתון לא עדכן לאחרונה · ' + stamp + ' · לא ידוע אם יש התראות';
+  const n = state.alerts.reduce((k, a) => k + a.cities.length, 0);
+  return n ? (n + ' התראות פעילות · ' + stamp) : ('אין התראות פעילות · ' + stamp);
+}
+
+function sirenChipMark() {
+  const st = sirenState();
+  if (st === 'off') return '';
+  if (st === 'checking') return '…';
+  if (st === 'error' || st === 'stale') return '⚠';
+  return state.sirenCount ? String(state.sirenCount) : '';
+}
 
 async function fetchSirenCities() {
   if (sirenCityMap) return sirenCityMap;
@@ -1141,14 +1186,15 @@ async function fetchSirenCities() {
 }
 
 async function fetchSiren() {
-  if (!SIREN_KEY) { state.sirenReady = false; return 0; }
+  if (!SIREN_KEY) { state.sirenReady = false; state.sirenStatus = 'idle'; return 0; }
   if (Date.now() < sirenBackoff) return state.sirenCount;
+  if (!state.sirenAt) state.sirenStatus = 'checking';
   try {
     const r = await fetch(SIREN_API + '/active', {
       headers: { 'X-API-Key': SIREN_KEY, 'Accept': 'application/json' }, cache: 'no-store'
     });
-    if (r.status === 401) { state.sirenReady = false; state.sirenErr = 'המפתח לא תקין או לא לשימוש מהאתר הזה'; return 0; }
-    if (r.status === 429) { sirenBackoff = Date.now() + 60000; return state.sirenCount; }
+    if (r.status === 401) { state.sirenReady = false; state.sirenStatus = 'error'; state.sirenErr = 'המפתח לא תקין או לא לשימוש מהאתר הזה'; return 0; }
+    if (r.status === 429) { sirenBackoff = Date.now() + 60000; state.sirenStatus = state.sirenAt ? 'ok' : 'error'; return state.sirenCount; }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
     let map = {};
@@ -1172,8 +1218,10 @@ async function fetchSiren() {
     state.sirenMissing = missing;
     state.sirenAt = Date.now();
     state.sirenReady = true;
+    state.sirenStatus = 'ok';
     state.sirenErr = '';
     alertDirty = true;
+    refreshSirenUI();
     const ids = alerts.map(a => a.type + ':' + a.cities.length).join('|');
     if (ids && ids !== lastSirenIds) {
       lastSirenIds = ids;
@@ -1185,7 +1233,21 @@ async function fetchSiren() {
     return state.sirenCount;
   } catch (e) {
     state.sirenErr = 'לא מצליח לקרוא התראות כרגע';
+    state.sirenStatus = 'error';
+    state.sirenFailAt = Date.now();
+    refreshSirenUI();
     return state.sirenCount;
+  }
+}
+
+// keep the chip / bar honest as the last good poll ages out
+function refreshSirenUI() {
+  updateChipCounts();
+  const chip = document.querySelector('.chip[data-id="alerts"]');
+  if (chip) chip.title = sirenStatusText();
+  if (sirenBar && sirenBar.classList.contains('on')) {
+    sirenBar.classList.toggle('stale', sirenState() !== 'ok');
+    updateSirenBarTime();
   }
 }
 
@@ -1227,7 +1289,8 @@ function hideSirenBar() { if (sirenBar) sirenBar.classList.remove('on'); }
 function updateSirenBarTime() {
   if (!sirenBar || !sirenBar.classList.contains('on')) return;
   const el = $('sbTime');
-  if (el) el.textContent = state.sirenAt ? relTime(state.sirenAt) : '';
+  const st = sirenState();
+  if (el) el.textContent = (st === 'stale' || st === 'error') ? '⚠ לא מעודכן' : (state.sirenAt ? relTime(state.sirenAt) : '');
 }
 
 (function wireSirenBar() {
@@ -1241,17 +1304,32 @@ function updateSirenBarTime() {
   });
 })();
 
+function sirenLockedSheet() {
+  const rows = $('sheetRows'), actions = $('sheetActions');
+  setSheetHead('🚨', '#ff2d55', 'התראות פיקוד העורף', SIREN_UNOFFICIAL);
+  rows.innerHTML = `<div class="row siren-status off"><span>השכבה עדיין לא מחוברת למקור נתונים</span><b>⚠</b></div>`
+    + `<div class="row"><span>עד שתחובר, אין כאן מידע על התראות — לא "אין התראות".</span><b>—</b></div>`;
+  $('sheetFoot').innerHTML = 'Siren · ' + SIREN_UNOFFICIAL
+    + '<br>מוצג רק מה שהמקור מפרסם — בלי מסלולים ובלי הערכות יירוט. ההנחיות הרשמיות הן של פיקוד העורף.';
+  $('sheetLink').innerHTML = `<a href="${HFC_ALERTS_URL}" target="_blank" rel="noopener">ההתראות הרשמיות בפיקוד העורף ↗</a>`;
+  actions.innerHTML = '<button class="sbtn" id="actFly">טוס לישראל</button>';
+  $('actFly').onclick = () => flyToPoint(HOME.lat, HOME.lon, 1.9);
+}
+
 function sirenSheet() {
   const rows = $('sheetRows'), actions = $('sheetActions');
-  setSheetHead('🚨', '#ff2d55', 'התראות פיקוד העורף', 'מקור קהילתי · Siren');
+  const st = sirenState();
+  setSheetHead('🚨', '#ff2d55', 'התראות פיקוד העורף', SIREN_UNOFFICIAL);
   const list = [];
   for (const a of state.alerts) {
     for (const c of a.cities) list.push([a.he, c.name]);
   }
-  rows.innerHTML = list.slice(0, 40).map(([t, c]) => `<div class="row"><span>${t}</span><b>${c}</b></div>`).join('')
-    || '<div class="row"><span>אין התראות פעילות</span><b>—</b></div>';
-  $('sheetFoot').textContent = 'Siren · מקור קהילתי, לא שירות רשמי · עודכן ' + relTime(state.sirenAt || Date.now());
-  $('sheetLink').innerHTML = '<a href="https://www.oref.org.il/" target="_blank" rel="noopener">לאתר פיקוד העורף ↗</a>';
+  const statusRow = `<div class="row siren-status ${st}"><span>${sirenStatusText()}</span><b>${st === 'ok' ? '✓' : st === 'checking' ? '…' : '⚠'}</b></div>`;
+  rows.innerHTML = statusRow + (list.slice(0, 39).map(([t, c]) => `<div class="row"><span>${t}</span><b>${c}</b></div>`).join('')
+    || (st === 'ok' ? '<div class="row"><span>אין התראות פעילות במקור</span><b>—</b></div>' : ''));
+  $('sheetFoot').innerHTML = 'Siren · ' + SIREN_UNOFFICIAL + ' · ' + sirenStatusText()
+    + '<br>מוצג רק מה שהמקור מפרסם — בלי מסלולים ובלי הערכות יירוט. ההנחיות הרשמיות הן של פיקוד העורף.';
+  $('sheetLink').innerHTML = `<a href="${HFC_ALERTS_URL}" target="_blank" rel="noopener">ההתראות הרשמיות בפיקוד העורף ↗</a>`;
   actions.innerHTML = '<button class="sbtn" id="actFly">טוס לישראל</button>';
   $('actFly').onclick = () => flyToPoint(HOME.lat, HOME.lon, 1.9);
 }
@@ -1628,7 +1706,8 @@ function openSheet(hit) {
       ['יישוב', c.name || '—'],
       ['עודכן', state.sirenAt ? relTime(state.sirenAt) : '—']
     ]);
-    foot.textContent = 'Siren · מקור קהילתי, לא שירות רשמי · ההנחיות הרשמיות בפיקוד העורף';
+    foot.innerHTML = 'Siren · ' + SIREN_UNOFFICIAL + ' · ' + sirenStatusText()
+      + '<br><a href="' + HFC_ALERTS_URL + '" target="_blank" rel="noopener">ההתראות הרשמיות בפיקוד העורף ↗</a>';
     link.innerHTML = '<a href="https://www.oref.org.il/" target="_blank" rel="noopener">פיקוד העורף ↗</a>';
     actions.innerHTML = '<button class="sbtn" id="actFly">טוס לשם</button>';
     if (c.lat != null) $('actFly').onclick = () => flyToPoint(c.lat, c.lon, 1.5);
@@ -1811,7 +1890,7 @@ const LAYER_DEFS = [
   { id: 'heat', label: 'חום', ico: '🌡', count: () => (state.heat ? 1 : 0) },
   { id: 'rain', label: 'גשם', ico: '🌧', count: () => (state.heat ? 1 : 0) },
   { id: 'aurora', label: 'זוהר הקוטב', ico: '🟢', count: () => (state.kp ? 'Kp ' + state.kp.kp.toFixed(1) : 0) },
-  { id: 'alerts', label: 'התראות', ico: '🚨', count: () => state.sirenCount || 0 },
+  { id: 'alerts', label: 'התראות', ico: '🚨', count: () => state.sirenCount || 0, mark: () => sirenChipMark() },
   { id: 'launches', label: 'שיגורים', ico: '🚀', count: () => state.launches.length + state.launched.length },
   { id: 'sats', label: 'לוויינים', ico: '🛰', count: () => state.sats.length },
   { id: 'names', label: 'שמות', ico: '🔤', count: () => 0 },
@@ -1830,13 +1909,23 @@ function updateChipCounts() {
   for (const l of LAYER_DEFS) {
     const el = document.querySelector(`[data-n="${l.id}"]`);
     if (!el) continue;
+    if (l.mark) { el.textContent = l.mark(); continue; }
     const v = l.count();
     el.textContent = v ? String(v) : '';
   }
 }
 async function toggleLayer(id) {
   if (id === 'alerts' && !SIREN_KEY) {
-    toast('שכבת ההתראות תופעל כשיהיה מפתח ציבורי של Siren');
+    sirenLockedSheet();
+    sheet.classList.add('open');
+    SFX.click();
+    return;
+  }
+  if (id === 'alerts' && state.layers.alerts) {
+    // already on: a second tap opens the source / status sheet instead of turning it off
+    sirenSheet();
+    sheet.classList.add('open');
+    SFX.click();
     return;
   }
   state.layers[id] = !state.layers[id];
@@ -2333,7 +2422,7 @@ async function boot() {
   state.natEvents = [];
   window.__le = state;
   window.__leDbg = { fetchHeat, paintHeat, paintRain, fetchAurora, fetchKp, fetchTsunami, refreshNatural, fetchSats };
-  window.__leLive = { shocks, spawnShock, onQuakesUpdated, SFX, showAlert, hideAlert, planePick: () => planePick, launchPick: () => launchPick, updateLaunchBar, applyLaunches, setAlerts: (a) => { state.alerts = a; state.sirenCount = a.reduce((n,x)=>n+x.cities.filter(c=>c.lat!=null).length,0); state.sirenAt = Date.now(); alertDirty = true; updateChipCounts(); showSirenBar(); }, alertPick: () => alertPick };
+  window.__leLive = { shocks, spawnShock, onQuakesUpdated, SFX, showAlert, hideAlert, planePick: () => planePick, launchPick: () => launchPick, updateLaunchBar, applyLaunches, setAlerts: (a) => { state.alerts = a; state.sirenCount = a.reduce((n,x)=>n+x.cities.filter(c=>c.lat!=null).length,0); state.sirenAt = Date.now(); state.sirenStatus = 'ok'; alertDirty = true; refreshSirenUI(); if (a.length) showSirenBar(); else hideSirenBar(); }, sirenState, sirenStatusText, sirenSheet, sirenLockedSheet, refreshSirenUI, alertPick: () => alertPick };
   if (!SIREN_KEY) state.layers.alerts = false;
   applyOrientation();
   buildChips();
@@ -2369,7 +2458,8 @@ async function boot() {
   setInterval(() => { fetchKp(); if (state.layers.aurora) fetchAurora(); }, 1800000);
   setInterval(() => { fetchSats(); }, 6 * 3600000);
   setInterval(() => { fetchLaunches(); }, 45 * 60000);
-  setInterval(() => { if (SIREN_KEY && !document.hidden) fetchSiren(); }, 5000);
+  setInterval(() => { if (SIREN_KEY && !document.hidden) fetchSiren(); }, SIREN_POLL_MS);
+  setInterval(refreshSirenUI, 3000);
   setInterval(updateSirenBarTime, 1000);
   setInterval(() => {
     if (state.layers.heat || state.layers.rain) {
